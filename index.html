@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Google AI BG Remover (Offline)</title>
+    
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        neon: '#00f3ff',
+                        darkBg: '#050505',
+                        darkPanel: '#111111'
+                    },
+                    boxShadow: {
+                        'neon': '0 0 5px #00f3ff, 0 0 15px rgba(0, 243, 255, 0.5)',
+                        'neon-hover': '0 0 10px #00f3ff, 0 0 25px rgba(0, 243, 255, 0.8)'
+                    }
+                }
+            }
+        }
+    </script>
+    <style>
+        body { 
+            background-color: #050505; 
+            color: #ffffff; 
+            font-family: 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; 
+        }
+        .cyber-border { 
+            border: 1px solid #00f3ff; 
+        }
+        .checkerboard-bg {
+            background-image: linear-gradient(45deg, #222 25%, transparent 25%), 
+                              linear-gradient(-45deg, #222 25%, transparent 25%), 
+                              linear-gradient(45deg, transparent 75%, #222 75%), 
+                              linear-gradient(-45deg, transparent 75%, #222 75%);
+            background-size: 20px 20px;
+            background-position: 0 0, 0 10px, 10px -10px, -10px 0px;
+            background-color: #111;
+        }
+    </style>
+
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/selfie_segmentation/selfie_segmentation.js" crossorigin="anonymous"></script>
+</head>
+<body class="min-h-screen flex flex-col items-center justify-center p-4">
+    
+    <div class="max-w-md w-full bg-darkPanel rounded-xl shadow-neon p-6 cyber-border flex flex-col gap-6">
+        
+        <div class="text-center">
+            <h1 class="text-xl font-black text-neon uppercase tracking-widest drop-shadow-[0_0_8px_rgba(0,243,255,0.8)]">Google AI BG Remover</h1>
+            <p class="text-xs text-gray-400 mt-1 uppercase tracking-wider">100% Offline Processing</p>
+        </div>
+        
+        <label for="imageUpload" id="uploadArea" class="cursor-pointer border-2 border-dashed border-neon/40 rounded-lg p-8 flex flex-col items-center justify-center hover:bg-neon/10 hover:border-neon transition duration-300 group">
+            <svg class="w-12 h-12 text-neon/70 group-hover:text-neon mb-3 transition duration-300" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"></path>
+            </svg>
+            <span class="text-neon/80 group-hover:text-neon font-bold tracking-wide text-sm transition duration-300">SELECT IMAGE</span>
+            <input type="file" id="imageUpload" accept="image/*" class="hidden">
+        </label>
+        
+        <img id="hiddenImage" class="hidden" alt="Source Image">
+
+        <div class="flex flex-col gap-3 hidden" id="actionArea">
+            <div class="flex justify-between items-center px-1">
+                <span class="text-xs text-gray-400">File loaded</span>
+                <span class="text-xs text-neon font-bold" id="fileName">image.jpg</span>
+            </div>
+            <button id="removeBtn" class="w-full bg-darkBg text-neon border-2 border-neon py-3 px-4 rounded font-bold uppercase tracking-wider shadow-neon hover:shadow-neon-hover hover:bg-neon/10 transition duration-300 disabled:opacity-50 disabled:cursor-not-allowed flex justify-center items-center gap-2">
+                Remove Background 🪄
+            </button>
+        </div>
+
+        <div class="text-center">
+            <p id="statusText" class="text-sm text-neon/80 font-mono animate-pulse min-h-[20px]">Initializing AI Engine...</p>
+        </div>
+
+        <div id="resultArea" class="hidden flex-col gap-4 items-center">
+            <div class="w-full rounded-lg overflow-hidden cyber-border checkerboard-bg">
+                <canvas id="outputCanvas" class="w-full h-auto block"></canvas>
+            </div>
+            <button id="downloadBtn" class="w-full bg-neon text-darkBg py-3 px-4 rounded font-black uppercase tracking-widest hover:bg-white hover:shadow-neon transition duration-300">
+                Download HD
+            </button>
+        </div>
+    </div>
+
+    <script>
+        const imageUpload = document.getElementById('imageUpload');
+        const hiddenImage = document.getElementById('hiddenImage');
+        const removeBtn = document.getElementById('removeBtn');
+        const statusText = document.getElementById('statusText');
+        const actionArea = document.getElementById('actionArea');
+        const resultArea = document.getElementById('resultArea');
+        const outputCanvas = document.getElementById('outputCanvas');
+        const downloadBtn = document.getElementById('downloadBtn');
+        const fileNameDisplay = document.getElementById('fileName');
+        const ctx = outputCanvas.getContext('2d');
+
+        let isModelReady = false;
+
+        // 1. Initialize MediaPipe Selfie Segmentation
+        const selfieSegmentation = new SelfieSegmentation({
+            locateFile: (file) => {
+                return `https://cdn.jsdelivr.net/npm/@mediapipe/selfie_segmentation/${file}`;
+            }
+        });
+        
+        selfieSegmentation.setOptions({
+            modelSelection: 1 // 1 = General use, 0 = Landscape
+        });
+
+        selfieSegmentation.onResults(onResults);
+        
+        // Pre-warm the model
+        selfieSegmentation.initialize().then(() => {
+            isModelReady = true;
+            statusText.innerText = "System Ready. Awaiting Input.";
+            statusText.classList.remove('animate-pulse');
+        }).catch(err => {
+            statusText.innerText = "Failed to load AI Engine.";
+            statusText.classList.replace('text-neon/80', 'text-red-500');
+            console.error(err);
+        });
+
+        // 2. Handle File Selection
+        imageUpload.addEventListener('change', (e) => {
+            const file = e.target.files[0];
+            if (!file) return;
+
+            fileNameDisplay.innerText = file.name.length > 20 ? file.name.substring(0, 17) + '...' : file.name;
+            statusText.innerText = "Loading image into memory...";
+            
+            const reader = new FileReader();
+            reader.onload = (event) => {
+                hiddenImage.src = event.target.result;
+            };
+            reader.readAsDataURL(file);
+        });
+
+        hiddenImage.onload = () => {
+            statusText.innerText = "Image buffered. Ready for extraction.";
+            actionArea.classList.remove('hidden');
+            resultArea.classList.add('hidden');
+        };
+
+        // 3. Process Execution
+        removeBtn.addEventListener('click', async () => {
+            if (!isModelReady) {
+                statusText.innerText = "Please wait, model is still downloading...";
+                return;
+            }
+
+            statusText.innerText = "> Executing Neural Network locally...";
+            statusText.classList.add('animate-pulse');
+            removeBtn.disabled = true;
+            
+            try {
+                // Pass hidden image to MediaPipe
+                await selfieSegmentation.send({image: hiddenImage});
+            } catch (error) {
+                statusText.innerText = "ERR: Segmentation failed.";
+                statusText.classList.replace('text-neon/80', 'text-red-500');
+                console.error(error);
+            }
+            
+            removeBtn.disabled = false;
+        });
+
+        // 4. The Magic Canvas Processing
+        function onResults(results) {
+            // Match canvas dimensions to the original image
+            outputCanvas.width = results.image.width;
+            outputCanvas.height = results.image.height;
+
+            ctx.save();
+            ctx.clearRect(0, 0, outputCanvas.width, outputCanvas.height);
+
+            // Step A: Draw the original image onto the canvas
+            ctx.drawImage(results.image, 0, 0, outputCanvas.width, outputCanvas.height);
+
+            // Step B: Set composite operation to keep only pixels that overlap with the mask
+            ctx.globalCompositeOperation = 'destination-in';
+            
+            // Step C: Draw the segmentation mask
+            ctx.drawImage(results.segmentationMask, 0, 0, outputCanvas.width, outputCanvas.height);
+
+            ctx.restore();
+
+            // UI Updates
+            statusText.classList.remove('animate-pulse');
+            statusText.innerText = "Extraction Complete.";
+            resultArea.classList.remove('hidden');
+            resultArea.classList.add('flex');
+            actionArea.classList.add('hidden');
+        }
+
+        // 5. Download Output
+        downloadBtn.addEventListener('click', () => {
+            const link = document.createElement('a');
+            link.download = `AI_Extracted_${Date.now()}.png`;
+            link.href = outputCanvas.toDataURL('image/png');
+            link.click();
+        });
+    </script>
+</body>
+</html>
